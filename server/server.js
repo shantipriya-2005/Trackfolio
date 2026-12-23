@@ -7,6 +7,7 @@ const path = require('path')
 const crypto = require('crypto')
 const bcrypt = require('bcryptjs')
 const jwt = require('jsonwebtoken')
+const { sendOTPEmail } = require('./emailService')
 
 const { PrismaClient } = require('./generated/prisma')
 const { PrismaPg } = require('@prisma/adapter-pg')
@@ -104,8 +105,45 @@ function getId(id) {
 
   return parsedId
 }
+// ========================================
+// OTP SECURITY HELPERS
+// ========================================
 
+// Generate a cryptographically secure 6-digit OTP
+function generateOTP() {
+  return crypto.randomInt(100000, 1000000).toString()
+}
 
+// Hash OTP before storing it in the database
+function hashOTP(otp) {
+  return crypto
+    .createHmac('sha256', process.env.JWT_SECRET)
+    .update(otp)
+    .digest('hex')
+}
+// Verify an OTP securely
+function verifyOTP(enteredOTP, storedHash) {
+  if (
+    typeof enteredOTP !== 'string' ||
+    typeof storedHash !== 'string' ||
+    !/^\d{6}$/.test(enteredOTP)
+  ) {
+    return false
+  }
+
+  const enteredHash = Buffer.from(hashOTP(enteredOTP), 'hex')
+  const savedHash = Buffer.from(storedHash, 'hex')
+
+  return (
+    enteredHash.length === savedHash.length &&
+    crypto.timingSafeEqual(enteredHash, savedHash)
+  )
+}
+
+// OTP expiration: 10 minutes
+function getOTPExpiry() {
+  return new Date(Date.now() + 10 * 60 * 1000)
+}
 function formatInterview(interview) {
   return {
     id: interview.id,
@@ -152,13 +190,12 @@ function authenticateToken(req, res, next) {
 
   if (!process.env.JWT_SECRET) {
     console.error('JWT_SECRET is not configured.')
-
     return res.status(500).json({
       message: 'Server authentication is not configured.'
     })
   }
 
-  jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
+  jwt.verify(token, process.env.JWT_SECRET, async (err, decoded) => {
     if (err) {
       return res.status(401).json({
         message: 'Invalid or expired token. Please log in again.'
@@ -173,12 +210,31 @@ function authenticateToken(req, res, next) {
       })
     }
 
-    req.user = {
-      userId,
-      email: decoded.email
-    }
+    try {
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true,
+          email: true,
+          tokenVersion: true
+        }
+      })
 
-    next()
+      if (!user || decoded.tokenVersion !== user.tokenVersion) {
+        return res.status(401).json({
+          message: 'Your session is no longer valid. Please log in again.'
+        })
+      }
+
+      req.user = {
+        userId: user.id,
+        email: user.email
+      }
+
+      next()
+    } catch (error) {
+      next(error)
+    }
   })
 }
 
@@ -199,6 +255,7 @@ app.get('/api/health', (req, res) => {
 // ========================================
 
 // USER REGISTRATION
+
 
 app.post('/api/auth/register', asyncHandler(async (req, res) => {
   const { name, email, password } = req.body
@@ -245,9 +302,7 @@ app.post('/api/auth/register', asyncHandler(async (req, res) => {
   }
 
   const existingUser = await prisma.user.findUnique({
-    where: {
-      email: normalizedEmail
-    }
+    where: { email: normalizedEmail }
   })
 
   if (existingUser) {
@@ -257,36 +312,385 @@ app.post('/api/auth/register', asyncHandler(async (req, res) => {
   }
 
   const passwordHash = await bcrypt.hash(password, 12)
+  const otp = generateOTP()
 
   const user = await prisma.user.create({
     data: {
       name: normalizedName,
       email: normalizedEmail,
-      passwordHash
+      passwordHash,
+      isVerified: false,
+      emailVerificationOTP: hashOTP(otp),
+      emailVerificationExpiry: getOTPExpiry(),
+      emailVerificationAttempts: 0,
+      emailVerificationSentAt: new Date()
     }
   })
 
-  const token = jwt.sign(
-    {
-      userId: user.id,
-      email: user.email
-    },
-    process.env.JWT_SECRET,
-    {
-      expiresIn: '1d'
-    }
-  )
+  try {
+    await sendOTPEmail(user.email, otp, 'verification')
+  } catch (error) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        emailVerificationOTP: null,
+        emailVerificationExpiry: null,
+        emailVerificationSentAt: null
+      }
+    })
 
-  res.status(201).json({
-    message: 'Registration successful!',
-    token,
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email
-    }
+    console.error('Verification email failed:', error.message)
+
+    return res.status(503).json({
+      message: 'Unable to send verification email. Please try again later.'
+    })
+  }
+
+  return res.status(201).json({
+    message: 'Account created! Please check your email for the verification OTP.',
+    requiresVerification: true,
+    email: user.email
   })
 }))
+
+
+// ========================================
+// VERIFY EMAIL OTP
+// ========================================
+
+app.post('/api/auth/verify-email', asyncHandler(async (req, res) => {
+  const { email, otp } = req.body
+
+  if (
+    typeof email !== 'string' ||
+    typeof otp !== 'string' ||
+    !/^\d{6}$/.test(otp)
+  ) {
+    return res.status(400).json({
+      message: 'Please provide a valid email and six-digit OTP.'
+    })
+  }
+
+  const normalizedEmail = email.trim().toLowerCase()
+
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail }
+  })
+
+  if (!user) {
+    return res.status(400).json({
+      message: 'Invalid email or OTP.'
+    })
+  }
+
+  if (user.isVerified) {
+    return res.status(400).json({
+      message: 'This email is already verified.'
+    })
+  }
+
+  if (
+    !user.emailVerificationOTP ||
+    !user.emailVerificationExpiry ||
+    user.emailVerificationExpiry <= new Date()
+  ) {
+    return res.status(400).json({
+      message: 'OTP has expired. Please request a new one.'
+    })
+  }
+
+  if (user.emailVerificationAttempts >= 5) {
+    return res.status(429).json({
+      message: 'Too many incorrect attempts. Please request a new OTP.'
+    })
+  }
+
+  if (!verifyOTP(otp, user.emailVerificationOTP)) {
+    const attempts = user.emailVerificationAttempts + 1
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        emailVerificationAttempts: attempts,
+        ...(attempts >= 5 && {
+          emailVerificationOTP: null,
+          emailVerificationExpiry: null
+        })
+      }
+    })
+
+    return res.status(400).json({
+      message: attempts >= 5
+        ? 'Too many incorrect attempts. Please request a new OTP.'
+        : `Incorrect OTP. ${5 - attempts} attempts remaining.`
+    })
+  }
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      isVerified: true,
+      emailVerificationOTP: null,
+      emailVerificationExpiry: null,
+      emailVerificationAttempts: 0,
+      emailVerificationSentAt: null
+    }
+  })
+
+  return res.json({
+    message: 'Email verified successfully! You can now log in.'
+  })
+}))
+
+
+// ========================================
+// RESEND EMAIL VERIFICATION OTP
+// ========================================
+
+app.post('/api/auth/resend-verification', asyncHandler(async (req, res) => {
+  const { email } = req.body
+
+  if (typeof email !== 'string' || !email.trim()) {
+    return res.status(400).json({
+      message: 'Please provide a valid email address.'
+    })
+  }
+
+  const normalizedEmail = email.trim().toLowerCase()
+
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail }
+  })
+
+  // Generic response avoids revealing account status.
+  const genericResponse = {
+    message: 'If an unverified account exists, a verification email will be sent.'
+  }
+
+  if (!user || user.isVerified) {
+    return res.json(genericResponse)
+  }
+
+  // Allow only one resend every 60 seconds.
+  if (user.emailVerificationSentAt) {
+    const elapsed = Date.now() - user.emailVerificationSentAt.getTime()
+
+    if (elapsed < 60 * 1000) {
+      return res.status(429).json({
+        message: 'Please wait before requesting another OTP.',
+        retryAfterSeconds: Math.ceil((60000 - elapsed) / 1000)
+      })
+    }
+  }
+
+  const otp = generateOTP()
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      emailVerificationOTP: hashOTP(otp),
+      emailVerificationExpiry: getOTPExpiry(),
+      emailVerificationAttempts: 0,
+      emailVerificationSentAt: new Date()
+    }
+  })
+
+  try {
+    await sendOTPEmail(user.email, otp, 'verification')
+  } catch (error) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        emailVerificationOTP: null,
+        emailVerificationExpiry: null,
+        emailVerificationSentAt: null
+      }
+    })
+
+    console.error('Verification resend failed:', error.message)
+
+    return res.status(503).json({
+      message: 'Unable to send verification email. Please try again later.'
+    })
+  }
+
+  return res.json(genericResponse)
+}))
+
+
+// ========================================
+// FORGOT PASSWORD — SEND OTP
+// ========================================
+
+app.post('/api/auth/forgot-password', asyncHandler(async (req, res) => {
+  const { email } = req.body
+
+  if (typeof email !== 'string' || !email.trim()) {
+    return res.status(400).json({
+      message: 'Please provide a valid email address.'
+    })
+  }
+
+  const normalizedEmail = email.trim().toLowerCase()
+
+  const genericResponse = {
+    message: 'If an eligible account exists, a password reset OTP will be sent.'
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail }
+  })
+
+  if (!user || !user.isVerified) {
+    return res.json(genericResponse)
+  }
+
+  // Resend cooldown: 60 seconds
+  if (user.passwordResetSentAt) {
+    const elapsed = Date.now() - user.passwordResetSentAt.getTime()
+
+    if (elapsed < 60000) {
+      return res.status(429).json({
+        message: 'Please wait before requesting another OTP.',
+        retryAfterSeconds: Math.ceil((60000 - elapsed) / 1000)
+      })
+    }
+  }
+
+  const otp = generateOTP()
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      passwordResetOTP: hashOTP(otp),
+      passwordResetExpiry: getOTPExpiry(),
+      passwordResetAttempts: 0,
+      passwordResetSentAt: new Date()
+    }
+  })
+
+  try {
+    await sendOTPEmail(user.email, otp, 'reset')
+  } catch (error) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordResetOTP: null,
+        passwordResetExpiry: null,
+        passwordResetSentAt: null
+      }
+    })
+
+    console.error('Password reset email failed:', error.message)
+
+    return res.status(503).json({
+      message: 'Unable to send reset email. Please try again later.'
+    })
+  }
+
+  return res.json(genericResponse)
+}))
+
+
+// ========================================
+// RESET PASSWORD — VERIFY OTP AND UPDATE
+// ========================================
+
+app.post('/api/auth/reset-password', asyncHandler(async (req, res) => {
+  const { email, otp, newPassword } = req.body
+
+  if (
+    typeof email !== 'string' ||
+    typeof otp !== 'string' ||
+    typeof newPassword !== 'string'
+  ) {
+    return res.status(400).json({
+      message: 'Email, OTP and new password are required.'
+    })
+  }
+
+  const normalizedEmail = email.trim().toLowerCase()
+
+  if (!/^\d{6}$/.test(otp)) {
+    return res.status(400).json({
+      message: 'Please enter a valid six-digit OTP.'
+    })
+  }
+
+  if (newPassword.length < 8) {
+    return res.status(400).json({
+      message: 'Password must contain at least 8 characters.'
+    })
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail }
+  })
+
+  if (!user || !user.isVerified) {
+    return res.status(400).json({
+      message: 'Invalid or expired reset request.'
+    })
+  }
+
+  if (
+    !user.passwordResetOTP ||
+    !user.passwordResetExpiry ||
+    user.passwordResetExpiry <= new Date()
+  ) {
+    return res.status(400).json({
+      message: 'Reset OTP has expired. Please request a new one.'
+    })
+  }
+
+  if (user.passwordResetAttempts >= 5) {
+    return res.status(429).json({
+      message: 'Too many incorrect attempts. Please request a new OTP.'
+    })
+  }
+
+  if (!verifyOTP(otp, user.passwordResetOTP)) {
+    const attempts = user.passwordResetAttempts + 1
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordResetAttempts: attempts,
+        ...(attempts >= 5 && {
+          passwordResetOTP: null,
+          passwordResetExpiry: null
+        })
+      }
+    })
+
+    return res.status(400).json({
+      message: attempts >= 5
+        ? 'Too many incorrect attempts. Please request a new OTP.'
+        : `Incorrect OTP. ${5 - attempts} attempts remaining.`
+    })
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword, 12)
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      passwordHash,
+      tokenVersion: {
+        increment: 1
+      },
+      passwordResetOTP: null,
+      passwordResetExpiry: null,
+      passwordResetAttempts: 0,
+      passwordResetSentAt: null
+    }
+  })
+
+  return res.json({
+    message: 'Password reset successful! All existing sessions have been invalidated. Please log in with your new password.'
+  })
+}))
+
 
 // USER LOGIN
 
@@ -336,11 +740,19 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
       message: 'Invalid email or password.'
     })
   }
+if (!user.isVerified) {
+  return res.status(403).json({
+    message: 'Please verify your email before logging in.',
+    requiresVerification: true,
+    email: user.email
+  })
+}
 
   const token = jwt.sign(
     {
       userId: user.id,
-      email: user.email
+      email: user.email,
+      tokenVersion: user.tokenVersion
     },
     process.env.JWT_SECRET,
     {
@@ -492,10 +904,17 @@ app.put('/api/settings/password', asyncHandler(async (req, res) => {
 
   await prisma.user.update({
     where: { id: req.user.userId },
-    data: { passwordHash }
+    data: {
+      passwordHash,
+      tokenVersion: {
+        increment: 1
+      }
+    }
   })
 
-  res.json({ message: 'Password changed successfully.' })
+  res.json({
+    message: 'Password changed successfully. Please log in again.'
+  })
 }))
 
 // GET ALL DATA FOR LOGGED-IN USER

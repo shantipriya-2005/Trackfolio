@@ -4901,3 +4901,152 @@ body[data-theme="dark"] .add-button { background: linear-gradient(120deg, #9D627
   .topbar-logout,
   .add-button { transition: none !important; }
 }
+/* =====================================================
+   MOBILE FIXES — DESKTOP AND LAPTOP STYLES UNCHANGED
+===================================================== */
+
+@media screen and (max-width: 760px) {
+
+  /* Keep navigation in one horizontally scrollable row */
+  .sidebar nav {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    width: 100%;
+    gap: 7px !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .sidebar nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sidebar nav button {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    white-space: nowrap !important;
+  }
+
+  /* Prevent page content from overflowing */
+  .main-content,
+  .page-content,
+  .applications-page,
+  .interviews-page {
+    width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  /* Application and interview toolbar */
+  .applications-toolbar {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 12px !important;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  /* Keep search and filter controls side by side */
+  .filter-container {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) 108px !important;
+    flex-direction: initial !important;
+    align-items: center !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    gap: 8px !important;
+  }
+
+  /* Stop the search box from stretching vertically */
+  .filter-container input,
+  .filter-container select {
+    flex: none !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    max-height: 44px !important;
+    box-sizing: border-box !important;
+  }
+
+  /* Keep tables inside their cards */
+  .table-wrapper {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .applications-section {
+    width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  /* Empty tables should not force horizontal scrolling */
+  .applications-section table:has(.empty-message) {
+    width: 100% !important;
+    min-width: 100% !important;
+    table-layout: fixed !important;
+  }
+
+  .empty-message {
+    text-align: center !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+
+  /* Interview layout */
+  .interviews-overview-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    width: 100%;
+  }
+
+  .interview-table-panel,
+  .interview-schedule-panel {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+}
+
+@media screen and (max-width: 420px) {
+
+  .filter-container {
+    grid-template-columns: minmax(0, 1fr) 96px !important;
+  }
+
+  .applications-section,
+  .dashboard-panel {
+    padding: 15px !important;
+  }
+
+}
+
+/* Authentication links: forgot password, resend OTP, back to login */
+.auth-text-button {
+  display: block;
+  width: fit-content;
+  margin: 10px 0;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: #10aeb1;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.auth-text-button:hover {
+  opacity: 0.75;
+}
+
+.auth-text-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

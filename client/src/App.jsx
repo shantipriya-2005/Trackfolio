@@ -95,8 +95,12 @@ async function apiRequest(endpoint, options = {}) {
   }
 
   if (!response.ok) {
-    throw new Error(result.message || 'Request failed.')
-  }
+  const error = new Error(result.message || 'Request failed.')
+  error.status = response.status
+  error.requiresVerification = result.requiresVerification || false
+  error.email = result.email || ''
+  throw error
+}
 
   return result
 }
@@ -189,6 +193,12 @@ function App() {
   const [authLoading, setAuthLoading] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authMessage, setAuthMessage] = useState('')
+// Email verification and password recovery
+const [authStage, setAuthStage] = useState('login')
+const [verificationOTP, setVerificationOTP] = useState('')
+const [recoveryOTP, setRecoveryOTP] = useState('')
+const [recoveryPassword, setRecoveryPassword] = useState('')
+const [recoveryEmail, setRecoveryEmail] = useState('')
 
   // Backend data
   const [applications, setApplications] = useState([])
@@ -283,57 +293,171 @@ function App() {
   }, [token])
 
   // Authentication
-  async function handleAuthSubmit(event) {
+ 
+async function handleAuthSubmit(event) {
+  event.preventDefault()
+  setAuthError('')
+  setAuthMessage('')
+  setAuthLoading(true)
+
+  try {
+    const endpoint = authMode === 'login'
+      ? '/auth/login'
+      : '/auth/register'
+
+    const payload = authMode === 'login'
+      ? { email: authData.email, password: authData.password }
+      : authData
+
+    const result = await apiRequest(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+
+    if (result.token) {
+      localStorage.setItem('careeros_token', result.token)
+
+      if (result.user) {
+        localStorage.setItem(
+          'careeros_user',
+          JSON.stringify(result.user)
+        )
+        setCurrentUser(result.user)
+      }
+
+      setToken(result.token)
+      setAuthData({ name: '', email: '', password: '' })
+      setAuthStage('login')
+    } else if (authMode === 'register' && result.requiresVerification) {
+      setRecoveryEmail(result.email || authData.email)
+      setVerificationOTP('')
+      setAuthStage('verify')
+      setAuthMessage(result.message)
+      setAuthData({ name: '', email: '', password: '' })
+    } else {
+      throw new Error('Unexpected authentication response.')
+    }
+  }catch (err) {
+  if (err.requiresVerification) {
+    setRecoveryEmail(err.email || authData.email)
+    setVerificationOTP('')
+    setAuthStage('verify')
+    setAuthMessage('Please verify your email to continue.')
+    setAuthError('')
+  } else {
+    setAuthError(err.message || 'Authentication failed.')
+  }
+} finally {
+    setAuthLoading(false)
+  }
+}
+
+
+  // Verify email OTP
+  async function handleVerifyEmail(event) {
     event.preventDefault()
     setAuthError('')
     setAuthMessage('')
     setAuthLoading(true)
 
     try {
-      const endpoint = authMode === 'login'
-        ? '/auth/login'
-        : '/auth/register'
-
-      const payload = authMode === 'login'
-        ? { email: authData.email, password: authData.password }
-        : authData
-
-      const result = await apiRequest(endpoint, {
+      const result = await apiRequest('/auth/verify-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          email: recoveryEmail,
+          otp: verificationOTP
+        })
       })
 
-      if (result.token) {
-        localStorage.setItem('careeros_token', result.token)
-
-        if (result.user) {
-          localStorage.setItem(
-            'careeros_user',
-            JSON.stringify(result.user)
-          )
-          setCurrentUser(result.user)
-        }
-
-        setToken(result.token)
-        setAuthData({ name: '', email: '', password: '' })
-      } else if (authMode === 'register') {
-        setAuthMode('login')
-        setAuthData({
-          name: '',
-          email: authData.email,
-          password: ''
-        })
-        setAuthMessage('Account created successfully. Please log in.')
-      } else {
-        throw new Error('The server did not return an authentication token.')
-      }
+      setAuthStage('login')
+      setAuthMode('login')
+      setVerificationOTP('')
+      setAuthMessage(result.message)
     } catch (err) {
-      setAuthError(err.message || 'Authentication failed.')
+      setAuthError(err.message || 'Email verification failed.')
     } finally {
       setAuthLoading(false)
     }
   }
+
+  // Resend verification OTP
+  async function handleResendVerification() {
+    setAuthError('')
+    setAuthMessage('')
+    setAuthLoading(true)
+
+    try {
+      const result = await apiRequest('/auth/resend-verification', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: recoveryEmail })
+      })
+
+      setAuthMessage(result.message)
+    } catch (err) {
+      setAuthError(err.message || 'Unable to resend OTP.')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  // Request password reset OTP
+  async function handleForgotPassword(event) {
+    event.preventDefault()
+    setAuthError('')
+    setAuthMessage('')
+    setAuthLoading(true)
+
+    try {
+      const result = await apiRequest('/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: recoveryEmail })
+      })
+
+      setAuthStage('reset')
+      setRecoveryOTP('')
+      setRecoveryPassword('')
+      setAuthMessage(result.message)
+    } catch (err) {
+      setAuthError(err.message || 'Unable to process password recovery.')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  // Reset password using OTP
+  async function handleResetPassword(event) {
+    event.preventDefault()
+    setAuthError('')
+    setAuthMessage('')
+    setAuthLoading(true)
+
+    try {
+      const result = await apiRequest('/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: recoveryEmail,
+          otp: recoveryOTP,
+          newPassword: recoveryPassword
+        })
+      })
+
+      setAuthStage('login')
+      setAuthMode('login')
+      setRecoveryOTP('')
+      setRecoveryPassword('')
+      setAuthMessage(result.message)
+    } catch (err) {
+      setAuthError(err.message || 'Password reset failed.')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
 
   // Load account profile when Settings is opened
   useEffect(() => {
@@ -1106,138 +1230,258 @@ function App() {
                 <span>Trackfolio</span>
               </div>
 
-              <div className="auth-card">
-                <div className="auth-card-topline">
-                  <span className="auth-card-kicker">
-                    {authMode === 'login' ? 'WELCOME BACK' : 'GET STARTED'}
-                  </span>
-                  <span className="auth-card-dot" />
-                </div>
+              
+<div className="auth-card">
+  <div className="auth-card-topline">
+    <span className="auth-card-kicker">
+      {authStage === 'verify' ? 'EMAIL VERIFICATION'
+        : authStage === 'forgot' || authStage === 'reset' ? 'ACCOUNT RECOVERY'
+        : authMode === 'login' ? 'WELCOME BACK' : 'GET STARTED'}
+    </span>
+    <span className="auth-card-dot" />
+  </div>
 
-                <div className="auth-card-heading">
-                  <h2>{authMode === 'login' ? 'Sign in' : 'Create your account'}</h2>
-                  <p>
-                    {authMode === 'login'
-                      ? 'Pick up where your career journey left off.'
-                      : 'Start organizing your next career move.'}
-                  </p>
-                </div>
+  <div className="auth-card-heading">
+    <h2>
+      {authStage === 'verify' ? 'Verify your email'
+        : authStage === 'forgot' ? 'Forgot password?'
+        : authStage === 'reset' ? 'Reset your password'
+        : authMode === 'login' ? 'Sign in' : 'Create your account'}
+    </h2>
+    <p>
+      {authStage === 'verify' ? `Enter the 6-digit code sent to ${recoveryEmail}.`
+        : authStage === 'forgot' ? 'Enter your registered email to receive a reset code.'
+        : authStage === 'reset' ? 'Enter your OTP and choose a new password.'
+        : authMode === 'login' ? 'Pick up where your career journey left off.'
+        : 'Start organizing your next career move.'}
+    </p>
+  </div>
 
-                <div className="auth-tabs" role="tablist" aria-label="Authentication options">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={authMode === 'login'}
-                    className={`auth-tab ${authMode === 'login' ? 'active' : ''}`}
-                    onClick={() => {
-                      setAuthMode('login')
-                      setAuthError('')
-                      setAuthMessage('')
-                    }}
-                  >
-                    Login
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={authMode === 'register'}
-                    className={`auth-tab ${authMode === 'register' ? 'active' : ''}`}
-                    onClick={() => {
-                      setAuthMode('register')
-                      setAuthError('')
-                      setAuthMessage('')
-                    }}
-                  >
-                    Create account
-                  </button>
-                </div>
+  {authError && (
+    <p className="auth-feedback auth-feedback-error" role="alert">
+      <span className="auth-feedback-icon">!</span>
+      {authError}
+    </p>
+  )}
 
-                {authError && (
-                  <p className="auth-feedback auth-feedback-error" role="alert">
-                    <span className="auth-feedback-icon">!</span>
-                    {authError}
-                  </p>
-                )}
+  {authMessage && (
+    <p className="auth-feedback auth-feedback-success" role="status">
+      <span className="auth-feedback-icon">✓</span>
+      {authMessage}
+    </p>
+  )}
 
-                {authMessage && (
-                  <p className="auth-feedback auth-feedback-success" role="status">
-                    <span className="auth-feedback-icon">✓</span>
-                    {authMessage}
-                  </p>
-                )}
+  {authStage === 'login' && (
+    <>
+      <div className="auth-tabs" role="tablist" aria-label="Authentication options">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={authMode === 'login'}
+          className={`auth-tab ${authMode === 'login' ? 'active' : ''}`}
+          onClick={() => {
+            setAuthMode('login')
+            setAuthError('')
+            setAuthMessage('')
+          }}
+        >
+          Login
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={authMode === 'register'}
+          className={`auth-tab ${authMode === 'register' ? 'active' : ''}`}
+          onClick={() => {
+            setAuthMode('register')
+            setAuthError('')
+            setAuthMessage('')
+          }}
+        >
+          Create account
+        </button>
+      </div>
 
-                <form className="auth-form" onSubmit={handleAuthSubmit}>
-                  {authMode === 'register' && (
-                    <div className="auth-field">
-                      <label htmlFor="auth-name">Full name</label>
-                      <input
-                        id="auth-name"
-                        type="text"
-                        value={authData.name}
-                        onChange={event => setAuthData(previous => ({
-                          ...previous,
-                          name: event.target.value
-                        }))}
-                        required
-                        placeholder="Enter your name"
-                        autoComplete="name"
-                      />
-                    </div>
-                  )}
+      <form className="auth-form" onSubmit={handleAuthSubmit}>
+        {authMode === 'register' && (
+          <div className="auth-field">
+            <label htmlFor="auth-name">Full name</label>
+            <input
+              id="auth-name"
+              type="text"
+              value={authData.name}
+              onChange={event => setAuthData(previous => ({
+                ...previous, name: event.target.value
+              }))}
+              required
+              placeholder="Enter your name"
+              autoComplete="name"
+            />
+          </div>
+        )}
 
-                  <div className="auth-field">
-                    <label htmlFor="auth-email">Email address</label>
-                    <input
-                      id="auth-email"
-                      type="email"
-                      value={authData.email}
-                      onChange={event => setAuthData(previous => ({
-                        ...previous,
-                        email: event.target.value
-                      }))}
-                      required
-                      placeholder="you@example.com"
-                      autoComplete="email"
-                    />
-                  </div>
+        <div className="auth-field">
+          <label htmlFor="auth-email">Email address</label>
+          <input
+            id="auth-email"
+            type="email"
+            value={authData.email}
+            onChange={event => setAuthData(previous => ({
+              ...previous, email: event.target.value
+            }))}
+            required
+            placeholder="you@example.com"
+            autoComplete="email"
+          />
+        </div>
 
-                  <div className="auth-field">
-                    <label htmlFor="auth-password">Password</label>
-                    <input
-                      id="auth-password"
-                      type="password"
-                      value={authData.password}
-                      onChange={event => setAuthData(previous => ({
-                        ...previous,
-                        password: event.target.value
-                      }))}
-                      required
-                      minLength={8}
-                      placeholder="Enter your password"
-                      autoComplete={
-                        authMode === 'login' ? 'current-password' : 'new-password'
-                      }
-                    />
-                  </div>
+        <div className="auth-field">
+          <label htmlFor="auth-password">Password</label>
+          <input
+            id="auth-password"
+            type="password"
+            value={authData.password}
+            onChange={event => setAuthData(previous => ({
+              ...previous, password: event.target.value
+            }))}
+            required
+            minLength={8}
+            placeholder="Enter your password"
+            autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+          />
+        </div>
 
-                  <button className="auth-submit" type="submit" disabled={authLoading}>
-                    <span>
-                      {authLoading
-                        ? 'Please wait...'
-                        : authMode === 'login'
-                          ? 'Login to Trackfolio'
-                          : 'Create account'}
-                    </span>
-                    <span className="auth-submit-arrow" aria-hidden="true">→</span>
-                  </button>
-                </form>
+        {authMode === 'login' && (
+          <button
+            type="button"
+            className="auth-text-button"
+            onClick={() => {
+              setRecoveryEmail(authData.email)
+              setAuthStage('forgot')
+              setAuthError('')
+              setAuthMessage('')
+            }}
+          >
+            Forgot password?
+          </button>
+        )}
 
-                <div className="auth-card-footer">
-                  <span className="auth-lock-icon" aria-hidden="true">⌑</span>
-                  <span>Secure sign-in powered by JWT authentication</span>
-                </div>
-              </div>
+        <button className="auth-submit" type="submit" disabled={authLoading}>
+          <span>
+            {authLoading ? 'Please wait...'
+              : authMode === 'login' ? 'Login to Trackfolio' : 'Create account'}
+          </span>
+          <span className="auth-submit-arrow" aria-hidden="true">→</span>
+        </button>
+      </form>
+    </>
+  )}
 
+  {authStage === 'verify' && (
+    <form className="auth-form" onSubmit={handleVerifyEmail}>
+      <div className="auth-field">
+        <label htmlFor="verification-otp">6-digit verification code</label>
+        <input
+          id="verification-otp"
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]{6}"
+          maxLength={6}
+          value={verificationOTP}
+          onChange={event => setVerificationOTP(event.target.value.replace(/\D/g, ''))}
+          required
+          placeholder="Enter OTP"
+          autoComplete="one-time-code"
+        />
+      </div>
+      <button className="auth-submit" type="submit" disabled={authLoading}>
+        <span>{authLoading ? 'Verifying...' : 'Verify email'}</span>
+        <span className="auth-submit-arrow" aria-hidden="true">→</span>
+      </button>
+      <button type="button" className="auth-text-button" onClick={handleResendVerification} disabled={authLoading}>
+        Resend verification code
+      </button>
+    </form>
+  )}
+
+  {authStage === 'forgot' && (
+    <form className="auth-form" onSubmit={handleForgotPassword}>
+      <div className="auth-field">
+        <label htmlFor="recovery-email">Email address</label>
+        <input
+          id="recovery-email"
+          type="email"
+          value={recoveryEmail}
+          onChange={event => setRecoveryEmail(event.target.value)}
+          required
+          placeholder="you@example.com"
+          autoComplete="email"
+        />
+      </div>
+      <button className="auth-submit" type="submit" disabled={authLoading}>
+        <span>{authLoading ? 'Sending...' : 'Send reset code'}</span>
+        <span className="auth-submit-arrow" aria-hidden="true">→</span>
+      </button>
+    </form>
+  )}
+
+  {authStage === 'reset' && (
+    <form className="auth-form" onSubmit={handleResetPassword}>
+      <div className="auth-field">
+        <label htmlFor="recovery-otp">6-digit reset code</label>
+        <input
+          id="recovery-otp"
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]{6}"
+          maxLength={6}
+          value={recoveryOTP}
+          onChange={event => setRecoveryOTP(event.target.value.replace(/\D/g, ''))}
+          required
+          placeholder="Enter OTP"
+          autoComplete="one-time-code"
+        />
+      </div>
+      <div className="auth-field">
+        <label htmlFor="recovery-password">New password</label>
+        <input
+          id="recovery-password"
+          type="password"
+          minLength={8}
+          value={recoveryPassword}
+          onChange={event => setRecoveryPassword(event.target.value)}
+          required
+          placeholder="At least 8 characters"
+          autoComplete="new-password"
+        />
+      </div>
+      <button className="auth-submit" type="submit" disabled={authLoading}>
+        <span>{authLoading ? 'Resetting...' : 'Reset password'}</span>
+        <span className="auth-submit-arrow" aria-hidden="true">→</span>
+      </button>
+    </form>
+  )}
+
+  {authStage !== 'login' && (
+    <button
+      type="button"
+      className="auth-text-button"
+      onClick={() => {
+        setAuthStage('login')
+        setAuthMode('login')
+        setAuthError('')
+        setAuthMessage('')
+      }}
+    >
+      ← Back to login
+    </button>
+  )}
+
+  <div className="auth-card-footer">
+    <span className="auth-lock-icon" aria-hidden="true">⌑</span>
+    <span>Secure sign-in powered by JWT authentication</span>
+  </div>
+</div>
               <p className="auth-side-note">
                 A clearer path to your next opportunity.
               </p>

@@ -1,4 +1,4 @@
-﻿require('dotenv').config()
+require('dotenv').config()
 
 const express = require('express')
 const cors = require('cors')
@@ -781,6 +781,73 @@ app.use('/api', authenticateToken)
 // ========================================
 
 // ========================================
+// ========================================
+// SETTINGS: DELETE ACCOUNT
+// ========================================
+
+app.delete('/api/settings/delete-account', asyncHandler(async (req, res) => {
+  const { currentPassword } = req.body
+
+  if (typeof currentPassword !== 'string' || !currentPassword) {
+    return res.status(400).json({
+      message: 'Current password is required.'
+    })
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: req.user.userId },
+    include: {
+      resumes: true
+    }
+  })
+
+  if (!user) {
+    return res.status(404).json({
+      message: 'User account not found.'
+    })
+  }
+
+  const passwordMatches = await bcrypt.compare(
+    currentPassword,
+    user.passwordHash
+  )
+
+  if (!passwordMatches) {
+    return res.status(400).json({
+      message: 'Your current password is incorrect.'
+    })
+  }
+
+  // Delete the user and all related database records first.
+  // Prisma cascades the related applications, interviews, reminders, and resumes.
+  // Only attempt object-storage cleanup after the database deletion succeeds.
+  await prisma.user.delete({
+    where: { id: req.user.userId }
+  })
+
+  const storageResults = await Promise.allSettled(
+    user.resumes.map(resume =>
+      s3.send(new DeleteObjectCommand({
+        Bucket: RESUME_BUCKET,
+        Key: resume.fileName
+      }))
+    )
+  )
+
+  const failedDeletes = storageResults.filter(
+    result => result.status === 'rejected'
+  )
+
+  if (failedDeletes.length > 0) {
+    console.error(
+      `${failedDeletes.length} resume files could not be deleted from object storage after account deletion.`
+    )
+  }
+
+  return res.json({
+    message: 'Your account has been permanently deleted.'
+  })
+}))
 // SETTINGS: GET PROFILE
 // ========================================
 
@@ -916,8 +983,10 @@ app.put('/api/settings/password', asyncHandler(async (req, res) => {
     message: 'Password changed successfully. Please log in again.'
   })
 }))
+// ========================================
 
 // GET ALL DATA FOR LOGGED-IN USER
+
 // ========================================
 
 app.get('/api/data', asyncHandler(async (req, res) => {

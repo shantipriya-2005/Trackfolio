@@ -107,13 +107,26 @@ function getId(id) {
 }
 // Log useful SMTP diagnostics without exposing credentials or OTP values.
 function logEmailError(context, error) {
+  const describeCause = (cause) => ({
+    name: cause?.name,
+    code: cause?.code,
+    syscall: cause?.syscall,
+    address: cause?.address,
+    port: cause?.port,
+    message: cause?.message
+  })
+
   console.error(`[${context}] Email delivery failed:`, {
     name: error?.name,
     code: error?.code,
     command: error?.command,
     responseCode: error?.responseCode,
     response: error?.response,
-    message: error?.message
+    message: error?.message,
+    causes: Array.isArray(error?.errors)
+      ? error.errors.map(describeCause)
+      : undefined,
+    cause: error?.cause ? describeCause(error.cause) : undefined
   })
 }
 

@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import './App.css'
 
 const SERVER = (import.meta.env.VITE_API_URL || 'https://careeros-backend-shantipriya.onrender.com').replace(/\/$/, '')
@@ -249,6 +249,11 @@ const [recoveryEmail, setRecoveryEmail] = useState('')
     confirmPassword: ''
   })
   const [passwordSaving, setPasswordSaving] = useState(false)
+
+  const [showDeleteModal, setShowDeleteModal] = useState(false)
+  const [deletePassword, setDeletePassword] = useState('')
+  const [deleteLoading, setDeleteLoading] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [settingsMessage, setSettingsMessage] = useState('')
   const [settingsError, setSettingsError] = useState('')
   const [settingsTheme, setSettingsTheme] = useState(
@@ -577,6 +582,47 @@ async function handleAuthSubmit(event) {
     setEmailNotifications(value)
     localStorage.setItem('careeros_notifications', String(value))
   }
+  async function handleDeleteAccount(event) {
+    event.preventDefault()
+    setDeleteError('')
+
+    if (!deletePassword) {
+      setDeleteError('Please enter your current password.')
+      return
+    }
+
+    setDeleteLoading(true)
+
+    try {
+      await apiRequest('/settings/delete-account', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: deletePassword })
+      })
+
+      localStorage.removeItem('careeros_token')
+      localStorage.removeItem('careeros_user')
+
+      setToken('')
+      setCurrentUser(null)
+      setActivePage('Dashboard')
+      setApplications([])
+      setInterviews([])
+      setReminders([])
+      setResumes([])
+      setDeletePassword('')
+      setShowDeleteModal(false)
+      setAuthMode('login')
+      setAuthStage('login')
+      setAuthError('')
+      setAuthMessage('Your account has been permanently deleted.')
+    } catch (err) {
+      setDeleteError(err.message || 'Unable to delete your account.')
+    } finally {
+      setDeleteLoading(false)
+    }
+  }
+
   function handleLogout() {
     localStorage.removeItem('careeros_token')
     localStorage.removeItem('careeros_user')
@@ -2749,7 +2795,126 @@ async function handleAuthSubmit(event) {
                         Log Out
                       </button>
                     </section>
+                    {/* DANGER ZONE */}
+                    <section className="settings-card settings-danger-card">
+                      <div className="settings-card-heading">
+                        <div>
+                          <h3>Danger Zone</h3>
+                          <p>Permanent account deletion and data removal.</p>
+                        </div>
+                        <span className="settings-danger-icon">!</span>
+                      </div>
+                      <div className="settings-danger-content">
+                        <div>
+                          <h4>Delete your account</h4>
+                          <p>
+                            Permanently delete your Trackfolio account and its associated
+                            applications, interviews, reminders, resume records and profile
+                            information.
+                          </p>
+                          <small>This action cannot be undone.</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="settings-delete-account-button"
+                          onClick={() => {
+                            setDeletePassword('')
+                            setDeleteError('')
+                            setShowDeleteModal(true)
+                          }}
+                        >
+                          Delete Account
+                        </button>
+                      </div>
+                    </section>
                     </div>
+
+                    {/* DELETE ACCOUNT CONFIRMATION MODAL */}
+                    {showDeleteModal && (
+                      <div
+                        className="delete-modal-overlay"
+                        onMouseDown={event => {
+                          if (event.target === event.currentTarget && !deleteLoading) {
+                            setShowDeleteModal(false)
+                            setDeleteError('')
+                          }
+                        }}
+                      >
+                        <section
+                          className="delete-modal"
+                          role="dialog"
+                          aria-modal="true"
+                          aria-labelledby="delete-modal-title"
+                        >
+                          <div className="delete-modal-icon">!</div>
+                          <span className="delete-modal-eyebrow">PERMANENT ACTION</span>
+                          <h2 id="delete-modal-title">Delete your account?</h2>
+                          <p className="delete-modal-description">
+                            Are you absolutely sure? Your Trackfolio account and
+                            associated data will be permanently deleted.
+                          </p>
+
+                          <div className="delete-warning-box">
+                            <strong>What will be deleted:</strong>
+                            <ul>
+                              <li>Your profile and account information</li>
+                              <li>All saved job applications</li>
+                              <li>Interview records and reminders</li>
+                              <li>Resume records and uploaded files</li>
+                            </ul>
+                          </div>
+
+                          <form onSubmit={handleDeleteAccount}>
+                            <div className="settings-field delete-password-field">
+                              <label htmlFor="delete-account-password">
+                                Enter your current password to confirm
+                              </label>
+                              <input
+                                id="delete-account-password"
+                                type="password"
+                                value={deletePassword}
+                                onChange={event => {
+                                  setDeletePassword(event.target.value)
+                                  setDeleteError('')
+                                }}
+                                placeholder="Your current password"
+                                autoComplete="current-password"
+                                required
+                                disabled={deleteLoading}
+                              />
+                            </div>
+
+                            {deleteError && (
+                              <p className="delete-modal-error" role="alert">
+                                {deleteError}
+                              </p>
+                            )}
+
+                            <div className="delete-modal-actions">
+                              <button
+                                type="button"
+                                className="delete-modal-cancel"
+                                onClick={() => {
+                                  setShowDeleteModal(false)
+                                  setDeletePassword('')
+                                  setDeleteError('')
+                                }}
+                                disabled={deleteLoading}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                className="delete-modal-confirm"
+                                disabled={deleteLoading || !deletePassword}
+                              >
+                                {deleteLoading ? 'Deleting Account...' : 'Yes, Delete My Account'}
+                              </button>
+                            </div>
+                          </form>
+                        </section>
+                      </div>
+                    )}
                   </>
                 )}
               </section>
@@ -2763,4 +2928,3 @@ async function handleAuthSubmit(event) {
 }
 
 export default App
-

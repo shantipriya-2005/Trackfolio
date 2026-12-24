@@ -105,6 +105,18 @@ function getId(id) {
 
   return parsedId
 }
+// Log useful SMTP diagnostics without exposing credentials or OTP values.
+function logEmailError(context, error) {
+  console.error(`[${context}] Email delivery failed:`, {
+    name: error?.name,
+    code: error?.code,
+    command: error?.command,
+    responseCode: error?.responseCode,
+    response: error?.response,
+    message: error?.message
+  })
+}
+
 // ========================================
 // OTP SECURITY HELPERS
 // ========================================
@@ -339,7 +351,7 @@ app.post('/api/auth/register', asyncHandler(async (req, res) => {
       }
     })
 
-   console.error('Verification email failed:', error)
+   logEmailError('Registration verification', error)
 
     return res.status(503).json({
       message: 'Unable to send verification email. Please try again later.'
@@ -507,7 +519,7 @@ app.post('/api/auth/resend-verification', asyncHandler(async (req, res) => {
       }
     })
 
-    console.error('Verification resend failed:', error.message)
+    logEmailError('Verification resend', error)
 
     return res.status(503).json({
       message: 'Unable to send verification email. Please try again later.'
@@ -581,7 +593,7 @@ app.post('/api/auth/forgot-password', asyncHandler(async (req, res) => {
       }
     })
 
-    console.error('Password reset email failed:', error.message)
+    logEmailError('Password reset', error)
 
     return res.status(503).json({
       message: 'Unable to send reset email. Please try again later.'
@@ -818,13 +830,7 @@ app.delete('/api/settings/delete-account', asyncHandler(async (req, res) => {
     })
   }
 
-  // Delete the user and all related database records first.
-  // Prisma cascades the related applications, interviews, reminders, and resumes.
-  // Only attempt object-storage cleanup after the database deletion succeeds.
-  await prisma.user.delete({
-    where: { id: req.user.userId }
-  })
-
+  // Delete resume files from Neon Object Storage
   const storageResults = await Promise.allSettled(
     user.resumes.map(resume =>
       s3.send(new DeleteObjectCommand({
@@ -840,9 +846,14 @@ app.delete('/api/settings/delete-account', asyncHandler(async (req, res) => {
 
   if (failedDeletes.length > 0) {
     console.error(
-      `${failedDeletes.length} resume files could not be deleted from object storage after account deletion.`
+      `${failedDeletes.length} resume files could not be deleted.`
     )
   }
+
+  // Delete user and related database records
+  await prisma.user.delete({
+    where: { id: req.user.userId }
+  })
 
   return res.json({
     message: 'Your account has been permanently deleted.'

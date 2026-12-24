@@ -339,7 +339,7 @@ app.post('/api/auth/register', asyncHandler(async (req, res) => {
       }
     })
 
-    console.error('Verification email failed:', error.message)
+   console.error('Verification email failed:', error)
 
     return res.status(503).json({
       message: 'Unable to send verification email. Please try again later.'

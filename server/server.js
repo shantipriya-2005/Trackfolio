@@ -1826,7 +1826,7 @@ app.use((err, req, res, next) => {
 // START SERVER
 // ========================================
 
-const server = app.listen(PORT, () => {
+const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`Trackfolio backend running at http://localhost:${PORT}`)
 })
 
